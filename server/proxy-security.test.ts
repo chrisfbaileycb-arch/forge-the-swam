@@ -4,11 +4,13 @@ import {
   buildUpstreamChatSpec,
   isRestrictedIpv4,
   normalizeModelForProvider,
+  redactSecretsForLog,
   resolveApiKey,
   SlidingWindowRateLimiter,
+  stripSensitiveHeaders,
   validateCustomBaseUrl,
   validatePushEndpointUrl,
-} from './proxy-security';
+} from './proxy-security.ts';
 
 test('isRestrictedIpv4 blocks loopback, private, metadata, and non-IPv4 addresses', () => {
   assert.equal(isRestrictedIpv4('127.0.0.1'), true);
@@ -59,9 +61,9 @@ test('resolveApiKey prioritizes user key and requires valid serverAccessToken fo
   assert.deepEqual(r4, { apiKey: 'server-groq-key', source: 'server' });
 });
 
-test('validateCustomBaseUrl enforces allowlist, public IPv4 DNS, and explicit Ollama bridge exception', async () => {
+test('validateCustomBaseUrl enforces allowlist, public IPv4 DNS, credential rejection, and explicit Ollama bridge exception', async () => {
   const env = {
-    customApiOrigins: 'https://inference.example.com',
+    customApiOrigins: 'https://inference.example.com,https://[::1]',
     ollamaBridgeUrl: 'http://localhost:11434/v1',
   };
 
@@ -70,6 +72,16 @@ test('validateCustomBaseUrl enforces allowlist, public IPv4 DNS, and explicit Ol
     { address: '93.184.216.34', family: 4 },
   ]);
   assert.equal(unapproved.allowed, false);
+
+  // Embedded credentials rejected
+  const credsUrl = await validateCustomBaseUrl('https://user:pass@inference.example.com/v1', env, async () => [
+    { address: '93.184.216.34', family: 4 },
+  ]);
+  assert.equal(credsUrl.allowed, false);
+
+  // IPv6 loopback literal rejected even if listed
+  const ipv6Literal = await validateCustomBaseUrl('https://[::1]/v1', env);
+  assert.equal(ipv6Literal.allowed, false);
 
   // Approved origin resolving to private IP rejected
   const privateDns = await validateCustomBaseUrl('https://inference.example.com/v1', env, async () => [
@@ -90,11 +102,34 @@ test('validateCustomBaseUrl enforces allowlist, public IPv4 DNS, and explicit Ol
   assert.equal(bridge.isOllamaBridge, true);
 });
 
-test('validatePushEndpointUrl blocks non-https and private endpoints', () => {
+test('validatePushEndpointUrl blocks non-https, embedded credentials, IPv6, and private endpoints', () => {
   assert.equal(validatePushEndpointUrl('https://fcm.googleapis.com/fcm/send/abc'), true);
   assert.equal(validatePushEndpointUrl('http://fcm.googleapis.com/fcm/send/abc'), false);
+  assert.equal(validatePushEndpointUrl('https://user:pass@fcm.googleapis.com/fcm/send/abc'), false);
   assert.equal(validatePushEndpointUrl('https://127.0.0.1/push'), false);
+  assert.equal(validatePushEndpointUrl('https://[::1]/push'), false);
   assert.equal(validatePushEndpointUrl('https://localhost/push'), false);
+});
+
+test('redactSecretsForLog and stripSensitiveHeaders prevent credential leaks', () => {
+  const raw =
+    'Authorization: Bearer sk-or-v1-abcdef1234567890 apiKey="gsk_supersecretkey123456789" serverAccessToken=tok_999';
+  const redacted = redactSecretsForLog(raw);
+  assert.equal(redacted.includes('sk-or-v1-'), false);
+  assert.equal(redacted.includes('gsk_supersecretkey'), false);
+  assert.equal(redacted.includes('tok_999'), false);
+  assert.equal(redacted.includes('[REDACTED]'), true);
+
+  const safeHeaders = stripSensitiveHeaders({
+    Authorization: 'Bearer secret-token',
+    Cookie: 'session=abc',
+    'X-API-Key': 'key-123',
+    'Content-Type': 'application/json',
+  });
+  assert.equal('Authorization' in safeHeaders, false);
+  assert.equal('Cookie' in safeHeaders, false);
+  assert.equal('X-API-Key' in safeHeaders, false);
+  assert.equal(safeHeaders['Content-Type'], 'application/json');
 });
 
 test('SlidingWindowRateLimiter enforces 60 req/min limit', () => {

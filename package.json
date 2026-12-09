@@ -3,11 +3,15 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "vite build",
-    "preview": "node server.ts",
+    "build": "tsc --noEmit && vite build",
+    "preview": "NODE_ENV=production node server.ts",
     "start": "node server.ts",
+    "test": "tsx --test src/lib/orchestrator.test.ts server/proxy-security.test.ts",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },

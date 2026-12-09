@@ -96,6 +96,10 @@ export async function validateCustomBaseUrl(
     return { allowed: false, error: 'Custom base URL is not a valid URL.' };
   }
 
+  if (parsed.username || parsed.password) {
+    return { allowed: false, error: 'Custom base URL must not contain embedded credentials.' };
+  }
+
   // Exact administrator-configured Ollama bridge exception
   const configuredBridge = env.ollamaBridgeUrl ? normalizeBaseUrl(env.ollamaBridgeUrl) : null;
   if (configuredBridge && normalized === configuredBridge) {
@@ -118,15 +122,16 @@ export async function validateCustomBaseUrl(
     };
   }
 
-  if (net.isIP(parsed.hostname) !== 0) {
-    if (isRestrictedIpv4(parsed.hostname)) {
+  const host = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (net.isIP(host) !== 0) {
+    if (isRestrictedIpv4(host)) {
       return { allowed: false, error: 'Custom API destination IP address is restricted.' };
     }
     return { allowed: true, normalizedBaseUrl: normalized, isOllamaBridge: false };
   }
 
   try {
-    const records = await lookupFn(parsed.hostname);
+    const records = await lookupFn(host);
     if (!records || records.length === 0) {
       return { allowed: false, error: 'Custom API hostname could not be resolved.' };
     }
@@ -150,7 +155,8 @@ export function validatePushEndpointUrl(endpoint: string): boolean {
   try {
     const parsed = new URL(endpoint);
     if (parsed.protocol !== 'https:') return false;
-    const host = parsed.hostname.toLowerCase();
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
     if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
       return false;
     }
@@ -161,6 +167,43 @@ export function validatePushEndpointUrl(endpoint: string): boolean {
   } catch {
     return false;
   }
+}
+
+const SENSITIVE_HEADER_NAMES = new Set([
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'set-cookie',
+  'x-api-key',
+  'api-key',
+]);
+
+/**
+ * Returns a copy of an HTTP headers map with sensitive authentication headers stripped.
+ */
+export function stripSensitiveHeaders(
+  headers: Record<string, string | string[] | undefined>
+): Record<string, string | string[] | undefined> {
+  const safe: Record<string, string | string[] | undefined> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (!SENSITIVE_HEADER_NAMES.has(key.toLowerCase())) {
+      safe[key] = value;
+    }
+  }
+  return safe;
+}
+
+/**
+ * Strips bearer tokens, provider API keys, and sensitive credential fields from log strings.
+ */
+export function redactSecretsForLog(message: string): string {
+  return message
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(
+      /(authorization|x-api-key|apiKey|api_key|serverAccessToken|server_access_token|vapidPrivateKey|VAPID_PRIVATE_KEY|p256dh|cookie)(["']?\s*[:=]\s*["']?)([^\s"',;}\]]+)/gi,
+      '$1$2[REDACTED]'
+    )
+    .replace(/\b(sk-or-v1-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9_-]{16,})\b/g, '[REDACTED_KEY]');
 }
 
 export function resolveApiKey(

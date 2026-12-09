@@ -1,12 +1,14 @@
 import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as webpush from 'web-push';
 import {
   buildUpstreamChatSpec,
   normalizeBaseUrl,
+  redactSecretsForLog,
   resolveApiKey,
   sanitizeUpstreamError,
   SlidingWindowRateLimiter,
@@ -94,10 +96,18 @@ async function startServer() {
   const app = express();
   app.disable('x-powered-by');
 
-  // Security headers for production static serving
+  // Security headers for production static serving and API routes
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (IS_PROD) {
+      res.setHeader('X-Frame-Options', 'DENY');
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+      );
+    }
     next();
   });
 
@@ -118,6 +128,11 @@ async function startServer() {
       }
     }
     next();
+  });
+
+  // GET /api/health — lightweight liveness probe for Render / Google Cloud Run
+  app.get('/api/health', (_req, res) => {
+    res.json({ status: 'ok', app: 'Forge the Swarm' });
   });
 
   // GET /api/providers — returns bridge & push capability flags without exposing secrets
@@ -444,21 +459,102 @@ async function startServer() {
     }
   });
 
+  // Return clean JSON 404 for unknown API routes
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // Sanitized API error handler — never echoes or logs request headers, bodies, or provider keys
+  app.use(
+    '/api',
+    (err: { type?: string; status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+      if (err?.type === 'entity.too.large') {
+        res.status(413).json({ error: 'Request payload exceeds the 256 KB limit.' });
+        return;
+      }
+      if (err?.status === 400 || err?.type === 'entity.parse.failed') {
+        res.status(400).json({ error: 'Malformed JSON request body.' });
+        return;
+      }
+      res.status(500).json({ error: 'Internal server error.' });
+    }
+  );
+
+  const httpServer = http.createServer(app);
+
   // Frontend serving: Vite middleware in dev, dist/ static assets in production
   const distPath = path.resolve(__dirname, 'dist');
+  const hmrDisabled = process.env.DISABLE_HMR === 'true';
   if (!IS_PROD && !process.env.FORCE_STATIC_SERVE) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: hmrDisabled ? false : { server: httpServer },
+        ws: hmrDisabled ? false : { server: httpServer },
+        watch: hmrDisabled ? null : {},
+      },
       appType: 'spa',
     });
+
+    if (hmrDisabled) {
+      app.get('/@vite/client', (_req, res) => {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(`
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    document.head.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url) { return url; }
+export class ErrorOverlay extends HTMLElement {}
+`);
+      });
+    }
+
     app.use(vite.middlewares);
   } else if (fs.existsSync(distPath)) {
     app.use(
       express.static(distPath, {
         index: false,
         setHeaders(res, filePath) {
-          if (filePath.endsWith('sw.js') || filePath.endsWith('manifest.webmanifest')) {
+          if (filePath.endsWith('sw.js')) {
+            res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+            res.setHeader('Service-Worker-Allowed', '/');
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          } else if (filePath.endsWith('manifest.webmanifest')) {
+            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
             res.setHeader('Cache-Control', 'no-cache');
           }
         },
@@ -469,12 +565,13 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Forge the Swarm server listening on http://localhost:${PORT}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start Forge the Swarm server:', err);
+  const safeMessage = redactSecretsForLog(err instanceof Error ? err.message : String(err));
+  console.error('Failed to start Forge the Swarm server:', safeMessage);
   process.exit(1);
 });
