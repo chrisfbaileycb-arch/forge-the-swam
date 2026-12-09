@@ -23,7 +23,7 @@ import {
   type SwarmRunRecord,
 } from './types/swarm';
 import { createIdleRunTemplate, executeSwarmDag } from './lib/orchestrator';
-import { retrieveRelevantNotes } from './lib/knowledge';
+import { retrieveRelevantNotes, STARTER_BRIEFS } from './lib/knowledge';
 import {
   deleteNote,
   deleteQueuedPrompt,
@@ -57,24 +57,6 @@ import { RunHistoryView } from './components/RunHistoryView';
 import { OfflinePushView } from './components/OfflinePushView';
 
 type ActiveTab = 'workspace' | 'knowledge' | 'history' | 'offline';
-
-const STARTER_BRIEFS = [
-  {
-    label: 'Offline PWA',
-    prompt:
-      'Design an offline-first PWA architecture with IndexedDB sync and Web Push completion alerts',
-  },
-  {
-    label: 'Proxy Audit',
-    prompt:
-      'Audit security boundaries for a single-origin streaming LLM proxy supporting OpenRouter and Cohere',
-  },
-  {
-    label: 'Parallel DAG',
-    prompt:
-      'Plan a parallel multi-agent research workflow with bounded retries and graceful cancellation',
-  },
-];
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('workspace');
@@ -473,22 +455,55 @@ export default function App() {
                   className="w-full resize-y rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-orange-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-[#0B0F17]"
                 />
 
-                {/* Starter Briefs */}
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  <span className="text-slate-500 dark:text-slate-400 mr-1">Starter briefs:</span>
-                  {STARTER_BRIEFS.map((brief) => (
-                    <button
-                      key={brief.label}
-                      type="button"
-                      onClick={() => {
-                        setPrompt(brief.prompt);
-                        setInlinePromptError(null);
-                      }}
-                      className="rounded-md border border-slate-200 px-2.5 py-1 text-left text-xs text-slate-600 transition-colors hover:border-slate-300 hover:bg-slate-100 dark:border-slate-800 dark:text-slate-300 dark:hover:border-slate-700 dark:hover:bg-slate-800/80 whitespace-nowrap shrink-0"
-                    >
-                      {brief.label}
-                    </button>
-                  ))}
+                {/* Starter Briefs — 4-Card Title + Subtitle Grid */}
+                <div className="space-y-2">
+                  <span className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Starter briefs
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Starter mission briefs"
+                    className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4"
+                  >
+                    {STARTER_BRIEFS.map((brief) => {
+                      const isSelected = prompt.trim() === brief.prompt;
+                      return (
+                        <button
+                          key={brief.id}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => {
+                            setPrompt(brief.prompt);
+                            setInlinePromptError(null);
+                            if (brief.enableKnowledgeVault) {
+                              setUseKnowledge(true);
+                            }
+                          }}
+                          className={`group flex min-h-[72px] flex-col items-start justify-start gap-1 rounded-lg border px-3.5 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-500 ${
+                            isSelected
+                              ? 'border-orange-500/80 bg-orange-50/70 dark:border-orange-500/70 dark:bg-orange-500/10'
+                              : 'border-slate-200 bg-slate-50/80 hover:border-slate-300 hover:bg-white dark:border-slate-800 dark:bg-[#0B0F17]/75 dark:hover:border-slate-700 dark:hover:bg-[#0E1420]'
+                          }`}
+                        >
+                          <span
+                            className={`font-display text-xs font-semibold leading-snug ${
+                              isSelected
+                                ? 'text-orange-700 dark:text-orange-300'
+                                : 'text-slate-900 group-hover:text-orange-600 dark:text-slate-100 dark:group-hover:text-orange-400'
+                            }`}
+                          >
+                            {brief.title}
+                          </span>
+                          <span
+                            title={brief.subtitle}
+                            className="line-clamp-2 w-full text-[11px] leading-snug text-slate-500 dark:text-slate-400"
+                          >
+                            {brief.subtitle}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 {inlinePromptError && (

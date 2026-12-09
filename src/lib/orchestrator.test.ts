@@ -4,7 +4,13 @@ import { safeJsonParse } from '../vendor/ruflo/json-security';
 import { RufloAgent } from '../vendor/ruflo/agent';
 import { RufloTask } from '../vendor/ruflo/task';
 import { IncrementalSseParser } from './sse-parser';
-import { retrieveRelevantNotes } from './knowledge';
+import {
+  computeSeedNotesToInsert,
+  createDefaultSeedNotes,
+  LOCAL_BUSINESS_SEED_NOTE_ID,
+  retrieveRelevantNotes,
+  STARTER_BRIEFS,
+} from './knowledge';
 import { executeSwarmDag, selectBestAgentForTask } from './orchestrator';
 import { buildSanitizedWorkspaceExport, formatRunAsMarkdown } from './export-sanitizer';
 import type { AgentRole, KnowledgeNote } from '../types/swarm';
@@ -209,4 +215,59 @@ test('Workspace export strips secrets and uses Forge the Swarm branding exclusiv
   const md = formatRunAsMarkdown(run);
   assert.ok(md.includes('# Forge the Swarm — Run Export'));
   assert.equal(/free\s*token\s*web/i.test(md), false);
+});
+
+test('Default Knowledge Vault seeds 4 notes and safely migrates existing v1 vaults without overwriting user notes', () => {
+  const defaults = createDefaultSeedNotes(1_000_000_000);
+  assert.equal(defaults.length, 4);
+
+  const fourth = defaults.find((n) => n.id === LOCAL_BUSINESS_SEED_NOTE_ID);
+  assert.ok(fourth);
+  assert.equal(fourth.title, 'Local Business Growth & Sovereign Intake Playbook');
+  assert.deepEqual(fourth.keywords, ['smb', 'marketing', 'campaigns', 'intake', 'local-business', 'sop']);
+
+  // Fresh vault gets all 4
+  const freshInsert = computeSeedNotesToInsert([], { v1Seeded: false, v2Seeded: false });
+  assert.equal(freshInsert.length, 4);
+
+  // Existing v1 vault with 3 seed notes + 1 user note gets ONLY the 4th seed note
+  const userNote: KnowledgeNote = {
+    id: 'user-custom-note',
+    title: 'My Custom Note',
+    content: 'Keep this untouched.',
+    keywords: ['custom'],
+    createdAt: 100,
+    updatedAt: 100,
+  };
+  const v1Vault = [...defaults.slice(0, 3), userNote];
+  const migrationInsert = computeSeedNotesToInsert(v1Vault, { v1Seeded: true, v2Seeded: false });
+  assert.equal(migrationInsert.length, 1);
+  assert.equal(migrationInsert[0].id, LOCAL_BUSINESS_SEED_NOTE_ID);
+
+  // Already v2-seeded vault where user deleted the 4th note should not re-add it
+  const afterDelete = computeSeedNotesToInsert(v1Vault, { v1Seeded: true, v2Seeded: true });
+  assert.equal(afterDelete.length, 0);
+});
+
+test('All 4 starter briefs match relevant notes from the 4 default Knowledge Vault seed notes', () => {
+  const defaults = createDefaultSeedNotes();
+  assert.equal(STARTER_BRIEFS.length, 4);
+
+  for (const brief of STARTER_BRIEFS) {
+    const matches = retrieveRelevantNotes(brief.prompt, defaults, 4);
+    assert.ok(matches.length >= 1, `Starter brief "${brief.title}" should match at least 1 seed note`);
+  }
+
+  // Card 1 prioritizes Security Boundaries note
+  const auditMatches = retrieveRelevantNotes(STARTER_BRIEFS[0].prompt, defaults, 4);
+  assert.equal(auditMatches[0].note.id, 'seed-provider-security');
+
+  // Card 2 prioritizes Local Business Growth & Sovereign Intake Playbook
+  const smbMatches = retrieveRelevantNotes(STARTER_BRIEFS[1].prompt, defaults, 4);
+  assert.equal(smbMatches[0].note.id, LOCAL_BUSINESS_SEED_NOTE_ID);
+
+  // Card 4 flags enableKnowledgeVault = true and matches multiple notes including SOP playbook
+  assert.equal(STARTER_BRIEFS[3].enableKnowledgeVault, true);
+  const sopMatches = retrieveRelevantNotes(STARTER_BRIEFS[3].prompt, defaults, 4);
+  assert.ok(sopMatches.some((m) => m.note.id === LOCAL_BUSINESS_SEED_NOTE_ID));
 });

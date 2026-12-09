@@ -1,41 +1,13 @@
 import type { KnowledgeNote, OfflineQueuedPrompt, SwarmRunRecord } from '../types/swarm';
+import { computeSeedNotesToInsert, createDefaultSeedNotes } from './knowledge';
 
 const DB_NAME = 'forge-the-swarm-db';
 const DB_VERSION = 1;
 const STORE_NOTES = 'notes';
 const STORE_RUNS = 'runs';
 const STORE_QUEUE = 'offlineQueue';
-const SEED_FLAG_KEY = 'forge-the-swarm:seeded-v1';
-
-const STARTER_NOTES: KnowledgeNote[] = [
-  {
-    id: 'seed-dag-topology',
-    title: 'Five-Agent Ruflo DAG Execution Order',
-    content:
-      'Forge the Swarm schedules five specialized roles using Ruflo Agent and Task entities: Planner defines scope first, Researcher and Architect execute concurrently, Reviewer audits both branches for conflicts and security gaps, and Synthesizer merges the final deliverable.',
-    keywords: ['dag', 'ruflo', 'planner', 'researcher', 'architect', 'reviewer', 'synthesizer', 'parallel'],
-    createdAt: Date.now() - 86_400_000 * 2,
-    updatedAt: Date.now() - 86_400_000 * 2,
-  },
-  {
-    id: 'seed-pwa-offline',
-    title: 'Offline PWA Caching & Local Persistence',
-    content:
-      'Static shell assets and fonts are cached by the Forge the Swarm Service Worker. Knowledge notes, run history, and queued cloud prompts persist locally in IndexedDB so you can inspect past runs, edit notes, or execute Offline Demo swarms without an internet connection.',
-    keywords: ['pwa', 'offline', 'indexeddb', 'cache', 'service-worker', 'queue', 'sync'],
-    createdAt: Date.now() - 86_400_000,
-    updatedAt: Date.now() - 86_400_000,
-  },
-  {
-    id: 'seed-provider-security',
-    title: 'API Key & Custom Endpoint Security Boundaries',
-    content:
-      'Provider API keys are forwarded over HTTPS through the single-origin proxy and are never logged or persisted server-side. Saving keys in browser localStorage is opt-in and unencrypted; workspace exports exclude all API keys and deployment access tokens.',
-    keywords: ['security', 'api', 'openrouter', 'groq', 'cohere', 'ollama', 'proxy', 'keys'],
-    createdAt: Date.now() - 3_600_000,
-    updatedAt: Date.now() - 3_600_000,
-  },
-];
+const SEED_V1_FLAG_KEY = 'forge-the-swarm:seeded-v1';
+const SEED_V2_FLAG_KEY = 'forge-the-swarm:seeded-v2';
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -102,17 +74,33 @@ async function deleteFromStore(storeName: string, id: string): Promise<void> {
 
 export async function loadNotes(): Promise<KnowledgeNote[]> {
   const existing = await getAllFromStore<KnowledgeNote>(STORE_NOTES);
-  if (existing.length === 0 && typeof localStorage !== 'undefined' && !localStorage.getItem(SEED_FLAG_KEY)) {
+  const hasStorage = typeof localStorage !== 'undefined';
+  const v1Seeded = hasStorage ? Boolean(localStorage.getItem(SEED_V1_FLAG_KEY)) : false;
+  const v2Seeded = hasStorage ? Boolean(localStorage.getItem(SEED_V2_FLAG_KEY)) : false;
+
+  const toInsert = computeSeedNotesToInsert(existing, { v1Seeded, v2Seeded });
+
+  if (toInsert.length > 0) {
     try {
-      for (const note of STARTER_NOTES) {
+      for (const note of toInsert) {
         await putInStore(STORE_NOTES, note);
       }
-      localStorage.setItem(SEED_FLAG_KEY, '1');
-      return [...STARTER_NOTES].sort((a, b) => b.updatedAt - a.updatedAt);
+      if (hasStorage) {
+        localStorage.setItem(SEED_V1_FLAG_KEY, '1');
+        localStorage.setItem(SEED_V2_FLAG_KEY, '1');
+      }
+      return [...existing, ...toInsert].sort((a, b) => b.updatedAt - a.updatedAt);
     } catch {
-      return [...STARTER_NOTES];
+      const fallback = existing.length > 0 ? [...existing, ...toInsert] : createDefaultSeedNotes();
+      return fallback.sort((a, b) => b.updatedAt - a.updatedAt);
     }
   }
+
+  if (hasStorage && !v2Seeded) {
+    localStorage.setItem(SEED_V1_FLAG_KEY, '1');
+    localStorage.setItem(SEED_V2_FLAG_KEY, '1');
+  }
+
   return existing.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
