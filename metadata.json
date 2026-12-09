@@ -1,0 +1,6 @@
+{
+  "name": "Forge the Swarm",
+  "description": "Offline-ready multi-agent DAG workspace powered by Ruflo orchestration, unified streaming inference proxy, IndexedDB knowledge vault, and Web Push notifications.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
